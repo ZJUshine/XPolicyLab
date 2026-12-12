@@ -1,0 +1,66 @@
+# Hierarchical Agent (Route A: client/deploy orchestration over any low-level VLA server)
+policy_name: Hierarchical_Agent
+base_policy_name: Pi_05
+protocol: ws
+host: localhost
+port: 6000
+bench_name: null
+task_name: null
+env_cfg_type: null
+seed: null
+eval_batch: true
+
+checkpoint_num: 59999
+result_dir: "./results/hierarchical_agent/"
+obs_transform_pipeline: "xspark-v1.0"
+
+# Low-level VLA action / env defaults (forwarded to base_policy_name server)
+action_type: joint
+policy_uv_env_path: ../Pi_05/openpi
+train_config_name: pi05_base_aloha_full_sim_arx-x5_seed_0
+repo_id: arx_x5_sim
+
+# High-level closed-loop planner + AgentHarness settings (inspired by FluxVLA)
+hierarchical:
+  completion_mode: guardrail  # disabled | guardrail | agent
+  replan_every_chunks: 1
+  max_episode_chunks: 250
+  max_rejections: 2
+  instruction_prefix: ""
+  reset_low_level_on_switch: true
+  planner:
+    model: gpt-5.6-sol
+    base_url: null
+    api_key_env: "OPENAI_API_KEY,ARK_API_KEY"
+    reasoning_effort: low
+    max_output_tokens: 4096
+    request_timeout: 120.0
+    max_retries: 2
+    retry_backoff: 0.5
+    image_keys:
+      - cam_high
+      - cam_left_wrist
+      - cam_right_wrist
+    image_detail: high
+    max_image_size: 640
+    include_initial_images: true
+    instruction_style_guidance: ""
+  harness:
+    min_subtask_chunks: 2
+    switch_confirmations: 2
+    finish_confirmations: 1
+    max_hold_chunks: 8
+    no_change_patience: 4
+    max_stall_replans: 2
+    stop_on_stall: false
+    keyframe_interval_chunks: 8
+    observer:
+      threshold: 0.01
+      thumbnail_size: 32
+    memory:
+      recent_events: 16
+      summary_subtasks: 32
+      recent_keyframes: 8
+      saved_keyframes: 64
+      trace_dir: null
+      trace_fsync: true

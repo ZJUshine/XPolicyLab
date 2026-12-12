@@ -36,9 +36,11 @@ require_client_deps() {
         echo "[CLIENT][ERROR] Run: bash ${SCRIPT_DIR}/install.sh ${python_bin}" >&2
         exit 1
     fi
+    # RoboDojo's Isaac Sim kernel pins Pillow==11.3.0; the adapter only needs
+    # Image.fromarray(...).save(JPEG), which 11.3.0 supports.
     if ! check_output=$("${python_bin}" -c \
-        'from importlib.metadata import version; assert version("pillow") == "12.3.0"' 2>&1); then
-        echo "[CLIENT][ERROR] Required pillow==12.3.0 is missing or wrong version." >&2
+        'from importlib.metadata import version as v; assert tuple(map(int, v("pillow").split(".")[:2])) >= (11, 3)' 2>&1); then
+        echo "[CLIENT][ERROR] Required pillow>=11.3.0 is missing or too old." >&2
         echo "${check_output}" >&2
         echo "[CLIENT][ERROR] Run: bash ${SCRIPT_DIR}/install.sh ${python_bin}" >&2
         exit 1
@@ -101,7 +103,14 @@ if [[ "${EVAL_ENV_TYPE:-sim}" != "debug" ]]; then
         eval_env_path="${ROBODOJO_EVAL_ROOT}/.venv"
     fi
     if [[ -x "${eval_env_path}/bin/python" ]]; then
-        source "${eval_env_path}/bin/activate"
+        if [[ -x "${eval_env_path}/bin/activate" ]]; then
+            source "${eval_env_path}/bin/activate"
+        else
+            # Conda env prefix (no bin/activate): put its interpreter first and
+            # export the prefix for libraries that read CONDA_PREFIX.
+            export PATH="${eval_env_path}/bin:${PATH}"
+            export CONDA_PREFIX="${eval_env_path}"
+        fi
         require_client_deps "${eval_env_path}/bin/python"
         native_cuda="${ROBODOJO_EVAL_ROOT}/.cuda-native"
         if [[ -e "${native_cuda}/libcuda.so.1" ]]; then

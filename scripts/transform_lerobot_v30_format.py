@@ -1,6 +1,7 @@
 import argparse
 import dataclasses
 import fnmatch
+import math
 import random
 import shutil
 import sys
@@ -9,6 +10,7 @@ from typing import Any, Literal
 
 import cv2
 import numpy as np
+import pandas as pd
 from tqdm import tqdm
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -622,6 +624,13 @@ def create_empty_dataset(
         streaming_encoding=dataset_config.streaming_encoding,
         video_backend=dataset_config.video_backend,
         vcodec=dataset_config.vcodec,
+        # Offline conversion must never drop frames. The default queue (30)
+        # overflows while AV1 software encoding lags behind the hdf5 reader and
+        # StreamingVideoEncoder.feed_frame silently discards frames, which then
+        # desynchronises every later episode in the same mp4. 0 = unbounded: the
+        # producer simply waits for the encoder (episodes are small enough that
+        # the queue holds at most one episode per camera).
+        encoder_queue_maxsize=0,
     )
 
 
@@ -638,6 +647,140 @@ def configure_video_encoding(dataset: Any, dataset_config: DatasetConfig) -> Non
         )
 
     streaming_encoder.crf = dataset_config.video_crf
+
+
+# ============================================================
+# v3.0 timestamp / mp4 tail post-processing
+# ============================================================
+
+def _snap_frame_timestamp(frame_index: int, fps: int) -> float:
+    """Seconds for an integer frame index, nudged onto the 1/fps grid.
+
+    LeRobot accumulates per-episode durations in floating point, so a boundary
+    that should be 5517 frames can be stored as 5516.999999999999.  A loader
+    that truncates (``int(to_timestamp * fps)``) or slices with that value then
+    drops the last frame of the episode -- most visibly at the end of each
+    chunked mp4, where there is no following episode to hide it.  Returning a
+    value whose ``ts * fps`` is never below ``frame_index`` makes ``int()`` and
+    ``round()`` agree.
+    """
+
+    timestamp = frame_index / fps
+
+    for _ in range(8):
+
+        if timestamp * fps >= frame_index:
+
+            break
+
+        timestamp = math.nextafter(timestamp, math.inf)
+
+    return timestamp
+
+
+def normalize_episode_video_timestamps(
+    dataset_root: Path | str,
+    fps: int,
+) -> tuple[int, int]:
+    """Rewrite ``videos/<cam>/{from,to}_timestamp`` from integer frame offsets.
+
+    Episodes sharing a video file are laid out back to back, so their offsets
+    are the cumulative frame counts inside that file -- exactly what the mp4
+    contains.  Rebuilding the timestamps from those integers removes the
+    floating-point drift that accumulates over episodes.
+
+    Returns ``(rows_updated, files_rewritten)``.
+    """
+
+    meta_dir = Path(dataset_root) / "meta" / "episodes"
+
+    parquet_paths = sorted(meta_dir.rglob("*.parquet"))
+
+    if not parquet_paths:
+
+        return 0, 0
+
+    tables = [(path, pd.read_parquet(path)) for path in parquet_paths]
+
+    combined = pd.concat([table for _, table in tables], ignore_index=True)
+
+    from_columns = [
+        column
+        for column in combined.columns
+        if column.startswith("videos/") and column.endswith("/from_timestamp")
+    ]
+
+    updates: dict[str, tuple[str, str, dict[int, tuple[float, float]]]] = {}
+
+    for from_column in from_columns:
+
+        camera = from_column[len("videos/"):-len("/from_timestamp")]
+
+        chunk_column = f"videos/{camera}/chunk_index"
+        file_column = f"videos/{camera}/file_index"
+
+        if chunk_column not in combined.columns or file_column not in combined.columns:
+
+            continue
+
+        to_column = f"videos/{camera}/to_timestamp"
+
+        by_episode: dict[int, tuple[float, float]] = {}
+
+        for _, group in combined.groupby([chunk_column, file_column], sort=False):
+
+            offset = 0
+
+            for _, row in group.sort_values("episode_index").iterrows():
+
+                length = int(row["length"])
+
+                by_episode[int(row["episode_index"])] = (
+                    _snap_frame_timestamp(offset, fps),
+                    _snap_frame_timestamp(offset + length, fps),
+                )
+
+                offset += length
+
+        updates[camera] = (from_column, to_column, by_episode)
+
+    episodes_updated = 0
+    files_rewritten = 0
+
+    for path, table in tables:
+
+        for from_column, to_column, by_episode in updates.values():
+
+            table[from_column] = [by_episode[int(episode)][0] for episode in table["episode_index"]]
+            table[to_column] = [by_episode[int(episode)][1] for episode in table["episode_index"]]
+
+        table.to_parquet(path)
+
+        files_rewritten += 1
+
+    episodes_updated = sum(len(by_episode) for _, _, by_episode in updates.values())
+
+    return episodes_updated, files_rewritten
+
+
+def postprocess_v30_export(
+    dataset_root: Path | str,
+    fps: int,
+) -> None:
+    """Rebuild v3.0 video timestamps on the exact integer-frame grid."""
+
+    dataset_root = Path(dataset_root)
+
+    episodes_updated, files_rewritten = normalize_episode_video_timestamps(
+        dataset_root,
+        fps,
+    )
+
+    print(
+        "[postprocess] "
+        f"{dataset_root}: timestamps rebuilt for {episodes_updated} episode/camera rows "
+        f"({files_rewritten} metadata parquet files)"
+    )
 
 
 def finalize_dataset(dataset: Any) -> None:
@@ -830,7 +973,7 @@ def main():
 
     parser.add_argument(
         "patterns",
-        nargs="+",
+        nargs="*",
         help='Match expressions like "RoboDojo.*.arx_x5"',
     )
 
@@ -838,6 +981,21 @@ def main():
         "--repo_id",
         type=str,
         default=None,
+    )
+
+    parser.add_argument(
+        "--postprocess_only",
+        type=str,
+        default=None,
+        help="Skip conversion and only repair an existing export at "
+        "HF_LEROBOT_HOME/<repo_id> (video timestamps + mp4 tails).",
+    )
+
+    parser.add_argument(
+        "--fps",
+        type=int,
+        default=None,
+        help="FPS used by --postprocess_only. Defaults to meta/info.json.",
     )
 
     parser.add_argument(
@@ -878,6 +1036,32 @@ def main():
     )
 
     args = parser.parse_args()
+
+    if args.postprocess_only is not None:
+
+        dataset_root = Path(HF_LEROBOT_HOME) / args.postprocess_only
+
+        if args.fps is not None:
+
+            fps = args.fps
+
+        else:
+
+            info_path = dataset_root / "meta" / "info.json"
+
+            if not info_path.is_file():
+
+                raise FileNotFoundError(f"No v3.0 dataset at {dataset_root}")
+
+            fps = int(load_json(str(info_path))["fps"])
+
+        postprocess_v30_export(dataset_root, fps)
+
+        return
+
+    if not args.patterns:
+
+        parser.error("patterns are required unless --postprocess_only is used")
 
     targets = _discover_conversion_targets(args.patterns)
 
@@ -1001,6 +1185,11 @@ def main():
     finally:
 
         finalize_dataset(dataset)
+
+    postprocess_v30_export(
+        Path(HF_LEROBOT_HOME) / repo_id,
+        max_fps or 50,
+    )
 
     print(f"Unified target dims per arm: {target_dims}")
 

@@ -14,7 +14,10 @@ va_robotwin30_cfg.infer_mode = "server"
 # Inference: launch_wan_va_server.sh builds .merged_ckpt (base vae/tokenizer + finetuned transformer).
 # Training default: <train_out>/checkpoints/checkpoint_step_3600
 _POLICY_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
-va_robotwin30_cfg.wan22_pretrained_model_name_or_path = os.path.join(_POLICY_ROOT, ".merged_ckpt")
+# LINGBOT_VA_MERGED_DIR: per-run merged dir set by setup_eval_policy_server.sh.
+va_robotwin30_cfg.wan22_pretrained_model_name_or_path = os.environ.get(
+    "LINGBOT_VA_MERGED_DIR", os.path.join(_POLICY_ROOT, ".merged_ckpt")
+)
 
 # Official shared_config sets enable_offload=False; turn on for 48GB inference server.
 va_robotwin30_cfg.enable_offload = True

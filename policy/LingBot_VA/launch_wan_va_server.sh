@@ -28,7 +28,7 @@ export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:T
 python "${POLICY_DIR}/prepare_merged_ckpt.py" \
     --checkpoint-path "${CHECKPOINT_PATH}" \
     --base-model-path "${BASE_MODEL_PATH}" \
-    --merged-dir "${POLICY_DIR}/.merged_ckpt"
+    --merged-dir "${LINGBOT_VA_MERGED_DIR:-${POLICY_DIR}/.merged_ckpt}"
 
 echo "[wan_va_server] config=${CONFIG_NAME} port=${VA_PORT} gpu=${GPU}"
 

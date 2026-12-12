@@ -17,7 +17,7 @@ config_name: robotwin30_train
 # Left null: checkpoint resolves from ckpt_name (arg 3); base model resolves from
 # LINGBOT_VA_BASE_MODEL_PATH env or a value set here.
 checkpoint_path: null
-base_model_path: null
+base_model_path: /mnt/hierophant-1/public/Robbyant/lingbot-va-base
 action_type: joint
 
 # closed_loop: official paper-style autoregressive KV cache (real robot).

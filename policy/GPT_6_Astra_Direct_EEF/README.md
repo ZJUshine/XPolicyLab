@@ -8,7 +8,7 @@ Shared conventions — argument meanings, checkpoint naming, split-machine deplo
 
 ## Installation
 
-The policy server loads no weights. It borrows a Python that can import XPolicyLab (`uv` resolves `policy_uv_env_path` in `deploy.yml`, default `../Pi_05/openpi`). The eval client is where the LLM runs, and that interpreter needs `openai==3.8.0` and `pillow==12.3.0`:
+The policy server loads no weights. It runs in the sim's conda environment (`deploy.yml` sets `policy_conda_env: RoboDojo`), the same interpreter the eval client uses, so one `openai==3.8.0` install covers both. Passing `uv` as `policy_env` still works when `policy_uv_env_path` is set, but do not borrow the shared Pi_05/openpi tree: a Pi_05 `uv sync` prunes hand-installed packages. That interpreter needs `openai==3.8.0` and `pillow>=11.3.0,<12`:
 
 ```bash
 bash policy/GPT_6_Astra_Direct_EEF/install.sh \
@@ -46,7 +46,7 @@ bash policy/GPT_6_Astra_Direct_EEF/eval.sh \
   RoboDojo general_pickup no-checkpoint arx_x5 joint 0 0 0 uv uv
 ```
 
-`policy_env` (arg 9) is `uv` or a uv project directory that contains `.venv/bin/python`. `eval_env` (arg 10) is `uv` (the `ROBODOJO_ROOT/.venv`), a virtualenv directory, a Python binary, or a conda env that already has the pinned `openai` and `pillow` versions.
+`policy_env` (arg 9) is a conda env name (`RoboDojo` by default, from `deploy.yml`), `uv`, or a uv project directory that contains `.venv/bin/python`. `eval_env` (arg 10) is `uv` (the `ROBODOJO_ROOT/.venv`), a virtualenv directory, a Python binary, or a conda env that already has the pinned `openai` and `pillow` versions.
 
 `action_type` must stay `joint`: EEF is the model-facing action, and RoboDojo receives the planner's joint path. `env_cfg_type` is `arx_x5`. `ckpt_name` is ignored; `no-checkpoint` is the conventional placeholder. Batch evaluation is not supported.
 
@@ -68,7 +68,8 @@ Extra `deploy.yml` keys beyond the shared set:
 
 | Key | Role |
 | --- | --- |
-| `policy_uv_env_path` | uv project used when `policy_env` is `uv` (default `../Pi_05/openpi`) |
+| `policy_conda_env` | conda env the policy server runs in (`RoboDojo`) |
+| `policy_uv_env_path` | optional uv project used when `policy_env` is `uv` |
 | `result_dir` | default result directory name |
 | `obs_transform_pipeline` | observation transform tag (`xspark-v1.0`) |
 
@@ -79,6 +80,7 @@ Planner overrides (environment):
 | `L4_INSPECT_PLANNER` | `astra` | `astra` → `gpt-6-astra`; `gpt55` → `gpt-5.5-2026-04-24` |
 | `L4_INSPECT_MODEL` | planner default | override the model id |
 | `L4_INSPECT_MAX_LLM_CALLS` | `100` | per-episode call budget |
+| `L4_INSPECT_STALL_LIMIT` | `5` | give up once the observed joint state has not changed (< 1e-3) over this many consecutive actions; `0` disables |
 | `L4_INSPECT_DEPTH` | `off` | must stay `off` or unset |
 
 ## Notes

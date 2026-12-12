@@ -57,6 +57,10 @@ def main(deploy_cfg):
                     "pip install -e . from the XPolicyLab root."
                 ) from exc
 
+        allow_multi_client = bool(
+            deploy_cfg.get("allow_multi_client", False)
+            or os.environ.get("XPOLICYLAB_MULTI_CLIENT", "0") == "1"
+        )
         server = PolicyServer(
             model,
             PolicyServerConfig(
@@ -64,6 +68,7 @@ def main(deploy_cfg):
                 port=int(port),
                 ws_ping_interval_s=deploy_cfg.get("ws_ping_interval_s", 20.0),
                 ws_ping_timeout_s=deploy_cfg.get("ws_ping_timeout_s", 20.0),
+                allow_multi_client=allow_multi_client,
             ),
         )
         try:

@@ -8,6 +8,7 @@ import hashlib
 import importlib
 import inspect
 import logging
+import os
 import time
 from collections import OrderedDict
 from collections.abc import Mapping
@@ -59,6 +60,7 @@ class PolicyServerConfig:
     port: int = 19000
     ws_ping_interval_s: float | None = 20.0
     ws_ping_timeout_s: float | None = 20.0
+    allow_multi_client: bool = False
 
     def __post_init__(self) -> None:
         self.ws_ping_interval_s = normalize_ws_ping(
@@ -99,6 +101,11 @@ class PolicyServer:
     # while the original attempt is STILL executing (e.g. long inference on the
     # old connection); the duplicate awaits that task instead of running twice.
     _inflight: dict[str, tuple[bytes, asyncio.Task[Frame | None]]] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    # Multi-client mode: isolate buffered observations per (evaluation_id, trial_id)
+    # so concurrent clients calling update_obs -> get_action do not overwrite each other.
+    _trial_obs: dict[tuple[str, str | None], Any] = field(
         default_factory=dict, init=False, repr=False
     )
 
@@ -213,21 +220,22 @@ class PolicyServer:
                     continue
                 try:
                     self._validate_evaluation(frame)
-                    if (
-                        self._active_connection not in (None, websocket)
-                        and self._active_connection.state is not State.CLOSED
-                    ):
-                        raise WsError(
-                            ErrorCode.INVALID_FRAME,
-                            "Another connection is serving this evaluation; "
-                            "disconnect it before reconnecting.",
-                            details={"retryable": True},
-                        )
-                    # At the backpressure limit the old handler may still be
-                    # awaiting a model call after its socket has closed. Let a
-                    # reconnect take over without waiting for that call; request
-                    # IDs still deduplicate its in-flight execution.
-                    self._active_connection = websocket
+                    if not self.config.allow_multi_client:
+                        if (
+                            self._active_connection not in (None, websocket)
+                            and self._active_connection.state is not State.CLOSED
+                        ):
+                            raise WsError(
+                                ErrorCode.INVALID_FRAME,
+                                "Another connection is serving this evaluation; "
+                                "disconnect it before reconnecting.",
+                                details={"retryable": True},
+                            )
+                        # At the backpressure limit the old handler may still be
+                        # awaiting a model call after its socket has closed. Let a
+                        # reconnect take over without waiting for that call; request
+                        # IDs still deduplicate its in-flight execution.
+                        self._active_connection = websocket
                 except WsError as exc:
                     response = self._error_reply(frame, exc.code, exc.message, exc.details)
                     data = encode_frame(response)
@@ -304,6 +312,8 @@ class PolicyServer:
     def _validate_evaluation(self, frame: Frame) -> None:
         if not frame.evaluation_id.strip():
             raise WsError(ErrorCode.INVALID_FRAME, "evaluation_id must not be empty")
+        if self.config.allow_multi_client:
+            return
         if self._evaluation_id is None:
             self._evaluation_id = frame.evaluation_id
         elif frame.evaluation_id != self._evaluation_id:
@@ -512,6 +522,9 @@ class PolicyServer:
         )
 
     async def _handle_reset(self, frame: Frame) -> Frame:
+        if self.config.allow_multi_client:
+            self._trial_obs.pop((frame.evaluation_id, frame.trial_id), None)
+            return self._reply(frame, MessageType.RESET_RESULT, _ok_payload(None))
         method = getattr(self.model, "reset", None)
         if not callable(method):
             raise WsError(ErrorCode.RESET_FAILED, "model.reset is not callable")
@@ -564,6 +577,55 @@ class PolicyServer:
                 raise WsError(ErrorCode.INVALID_FRAME, str(exc)) from exc
 
         start = time.perf_counter()
+        if self.config.allow_multi_client and func_name == "update_obs":
+            self._trial_obs[(frame.evaluation_id, frame.trial_id)] = obs
+            payload = _ok_payload(None)
+            payload["latency_ms"] = (time.perf_counter() - start) * 1000.0
+            return self._reply(frame, MessageType.CALL_RESULT, payload)
+
+        if self.config.allow_multi_client and func_name == "get_action" and obs is None:
+            trial_key = (frame.evaluation_id, frame.trial_id)
+            if trial_key not in self._trial_obs:
+                raise WsError(
+                    ErrorCode.CALL_FAILED,
+                    "update_obs must be called before get_action",
+                )
+            buffered_obs = self._trial_obs[trial_key]
+            update_obs = getattr(self.model, "update_obs", None)
+            if not callable(update_obs):
+                raise WsError(
+                    ErrorCode.INVALID_FRAME, "model.update_obs is not callable"
+                )
+            try:
+                async with self._model_lock:
+                    if not inspect.iscoroutinefunction(
+                        update_obs
+                    ) and not inspect.iscoroutinefunction(method):
+                        def _atomic_step() -> Any:
+                            update_result = update_obs(buffered_obs)
+                            if inspect.isawaitable(update_result):
+                                raise TypeError(
+                                    "update_obs returned an awaitable but is not async"
+                                )
+                            step_result = method()
+                            if inspect.isawaitable(step_result):
+                                raise TypeError(
+                                    "get_action returned an awaitable but is not async"
+                                )
+                            return step_result
+
+                        result = await asyncio.to_thread(_atomic_step)
+                    else:
+                        await self._invoke_method(update_obs, buffered_obs)
+                        result = await self._invoke_method(method)
+                    result = self._snapshot_result(result)
+            except Exception as exc:
+                raise WsError(ErrorCode.CALL_FAILED, str(exc)) from exc
+
+            payload = _ok_payload(result)
+            payload["latency_ms"] = (time.perf_counter() - start) * 1000.0
+            return self._reply(frame, MessageType.CALL_RESULT, payload)
+
         try:
             if obs is None:
                 result = await self._call_model_method(method)
@@ -643,6 +705,8 @@ class PolicyServer:
         return self._reply(frame, MessageType.INFER_RESULT, payload)
 
     async def _handle_trial_end(self, frame: Frame) -> Frame:
+        if self.config.allow_multi_client:
+            self._trial_obs.pop((frame.evaluation_id, frame.trial_id), None)
         hook = getattr(self.model, "on_trial_end", None)
         hook_result = (
             await self._call_model_method(hook, dict(frame.payload))
@@ -685,6 +749,10 @@ def main() -> None:
     # deploy.yml may carry an explicit `port: null`; treat it as "unset"
     # instead of crashing in int(None).
     port = deploy_cfg.get("port")
+    allow_multi_client = bool(
+        deploy_cfg.get("allow_multi_client", False)
+        or os.environ.get("XPOLICYLAB_MULTI_CLIENT", "0") == "1"
+    )
     server = PolicyServer(
         model,
         PolicyServerConfig(
@@ -692,6 +760,7 @@ def main() -> None:
             port=int(port) if port is not None else 19000,
             ws_ping_interval_s=deploy_cfg.get("ws_ping_interval_s", 20.0),
             ws_ping_timeout_s=deploy_cfg.get("ws_ping_timeout_s", 20.0),
+            allow_multi_client=allow_multi_client,
         ),
     )
     try:

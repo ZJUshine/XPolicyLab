@@ -1,5 +1,6 @@
 train_out/
 .merged_ckpt/
+.merged_ckpt_runs/
 .logs/
 visualization/real/
 visualization/sim/

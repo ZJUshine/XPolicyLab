@@ -309,5 +309,100 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
         )
 
 
+class StatefulObsModel:
+    def __init__(self):
+        self.calls = 0
+        self.reset_calls = 0
+        self.last_obs = None
+
+    def reset(self):
+        self.reset_calls += 1
+        self.last_obs = None
+
+    def update_obs(self, obs):
+        self.last_obs = obs
+
+    def get_action(self):
+        if self.last_obs is None:
+            raise RuntimeError("update_obs not called")
+        self.calls += 1
+        return np.array([self.last_obs["val"]], dtype=np.float32)
+
+
+class MultiClientTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.model = StatefulObsModel()
+        self.server = PolicyServer(
+            self.model,
+            PolicyServerConfig(host="127.0.0.1", port=0, allow_multi_client=True),
+        )
+        await self.server.start()
+        self.clients = []
+        self.status_patch = patch("client_server.ws.protocol.client._status")
+        self.status_patch.start()
+
+    async def asyncTearDown(self):
+        for client in self.clients:
+            await client.close()
+        await self.server.stop()
+        self.status_patch.stop()
+
+    def client(self, evaluation_id):
+        client = PolicyEvalClient(PolicyEvalClientConfig(
+            url=self.server.url,
+            evaluation_id=evaluation_id,
+            connect_timeout_s=2,
+            handshake_timeout_s=2,
+            request_timeout_s=2,
+            max_connect_attempts=2,
+            connect_retry_delay_s=0.01,
+            max_connect_seconds=5,
+            close_timeout_s=2,
+        ))
+        self.clients.append(client)
+        return client
+
+    async def test_concurrent_clients_isolate_observations_and_evaluations(self):
+        client_a = self.client("eval-a")
+        client_b = self.client("eval-b")
+        await client_a.connect()
+        await client_b.connect()
+
+        await client_a.reset(trial_id="trial-a")
+        await client_b.reset(trial_id="trial-b")
+        self.assertEqual(self.model.reset_calls, 0)
+
+        await client_a.call("update_obs", {"val": 10.0}, trial_id="trial-a")
+        await client_b.call("update_obs", {"val": 20.0}, trial_id="trial-b")
+
+        resp_a = await client_a.call("get_action", None, trial_id="trial-a")
+        resp_b = await client_b.call("get_action", None, trial_id="trial-b")
+        np.testing.assert_array_equal(resp_a.payload["result"], [10.0])
+        np.testing.assert_array_equal(resp_b.payload["result"], [20.0])
+        self.assertEqual(self.model.calls, 2)
+
+        await client_a.trial_end(trial_id="trial-a")
+        self.assertNotIn(("eval-a", "trial-a"), self.server._trial_obs)
+        self.assertIn(("eval-b", "trial-b"), self.server._trial_obs)
+
+    async def test_reset_clears_only_own_trial_observation(self):
+        client_a = self.client("eval-a")
+        client_b = self.client("eval-b")
+        await client_a.connect()
+        await client_b.connect()
+
+        await client_a.call("update_obs", {"val": 1.0}, trial_id="trial-a")
+        await client_b.call("update_obs", {"val": 2.0}, trial_id="trial-b")
+        await client_a.reset(trial_id="trial-a")
+
+        with self.assertLogs("client_server.ws.model_server", level="ERROR"):
+            with self.assertRaises(WsError) as caught:
+                await client_a.call("get_action", None, trial_id="trial-a")
+        self.assertEqual(caught.exception.code, ErrorCode.CALL_FAILED)
+
+        resp_b = await client_b.call("get_action", None, trial_id="trial-b")
+        np.testing.assert_array_equal(resp_b.payload["result"], [2.0])
+
+
 if __name__ == "__main__":
     unittest.main()

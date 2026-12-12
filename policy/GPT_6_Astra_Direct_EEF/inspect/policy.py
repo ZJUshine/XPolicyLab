@@ -163,6 +163,15 @@ _DEFAULT_MAX_RETRIES = 3
 _DEFAULT_TIMEOUT_S = 60.0
 _DEFAULT_HARD_TIMEOUT_S = 0.0
 _DEFAULT_IMAGE_HORIZON = 2
+#: Stop the episode once the robot's observed joint state has stayed put across
+#: this many consecutive observations. A model that believes the task is done
+#: has no "done" tool (see ``_tool_schemas``), so it keeps sending motions that
+#: land where it already is -- 62-91 calls per stalled episode before the call
+#: budget runs out, none of which ever succeeded. 0 disables the check.
+_DEFAULT_STALL_LIMIT = 5
+#: Joint-state change (radians / gripper units) below which two observations
+#: count as the robot not having moved. Settling drift is ~1e-5.
+_STALL_TOLERANCE = 1e-3
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 _FALSE_VALUES = {"0", "false", "no", "off"}
 _MIN_SECRET_LEN = 4
@@ -1081,6 +1090,11 @@ class JointAgentPolicy:
         self._max_llm_calls = _optional_int(
             self._env, "L4_INSPECT_MAX_LLM_CALLS", _DEFAULT_MAX_LLM_CALLS
         )
+        self._stall_limit = _optional_int(
+            self._env, "L4_INSPECT_STALL_LIMIT", _DEFAULT_STALL_LIMIT
+        )
+        self._last_state: np.ndarray | None = None
+        self._stalled = 0
         self._keep_all_images = _optional_bool(
             self._env, "L4_INSPECT_KEEP_ALL_IMAGES", True
         )
@@ -1137,6 +1151,8 @@ class JointAgentPolicy:
         self._goal_sent = False
         self._goal_text: str | None = None
         self._calls = 0
+        self._last_state = None
+        self._stalled = 0
         self._hindsight = None
         self._layout_id = None
         self._task_name = None
@@ -1184,9 +1200,28 @@ class JointAgentPolicy:
             list(state), [float(value) for value in state.values()], instruction
         )
 
+    def _robot_stalled(self, observation: Observation) -> bool:
+        """Whether the robot has not moved over the last ``_stall_limit`` actions."""
+        if self._stall_limit <= 0:
+            return False
+        state = _vector_from_state(observation.state)
+        previous, self._last_state = self._last_state, state
+        if previous is not None and previous.shape == state.shape and np.all(
+            np.abs(state - previous) < _STALL_TOLERANCE
+        ):
+            self._stalled += 1
+        else:
+            self._stalled = 0
+        return self._stalled >= self._stall_limit
+
     def act(self, observation: Observation) -> ActionChunk:
         if self._calls >= self._max_llm_calls:
             return self._give_up_chunk("LLM call budget exhausted", observation)
+        if self._robot_stalled(observation):
+            return self._give_up_chunk(
+                f"stalled: the robot did not move over the last {self._stalled} actions",
+                observation,
+            )
         self.prepare(observation)
         self._messages.append(self._observation_message(observation))
         repair_attempts = 0

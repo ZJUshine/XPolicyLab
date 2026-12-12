@@ -24,27 +24,40 @@ yaml_file="${XPL_DEPLOY_YML:-${SCRIPT_DIR}/deploy.yml}"
 cd "${XPL_ROOT}"
 action_dim=$(bash "${UTILS_DIR}/get_action_dim.sh" "${BENCH_ROOT}" "${env_cfg_type}")
 YAML_PYTHON="${PYTHON:-python3}"
-if [[ "${policy_uv_env}" == "uv" ]]; then
+if [[ "${policy_uv_env}" == "uv" || ( "${policy_uv_env}" == */* && ! -x "${policy_uv_env}/bin/python" ) ]]; then
+    # uv environment: "uv" comes from deploy.yml's policy_uv_env_path, a path is used as-is
     policy_uv_env_path="$("${YAML_PYTHON}" - <<PY
 import yaml
 from pathlib import Path
 script_dir = Path("${SCRIPT_DIR}")
-cfg = yaml.safe_load(open("${yaml_file}", encoding="utf-8"))
-path = Path(cfg["policy_uv_env_path"]).expanduser()
+raw = "${policy_uv_env}"
+if raw == "uv":
+    cfg = yaml.safe_load(open("${yaml_file}", encoding="utf-8"))
+    raw = cfg["policy_uv_env_path"]
+path = Path(raw).expanduser()
 print((script_dir / path).resolve() if not path.is_absolute() else path)
 PY
 )"
+    PYTHON_BIN="${policy_uv_env_path}/.venv/bin/python"
+    echo "[SERVER] Using uv environment: ${policy_uv_env_path}"
+elif [[ -x "${policy_uv_env}/bin/python" ]]; then
+    # Conda env prefix passed as a path: use its interpreter directly, so the
+    # choice does not depend on which conda on PATH would resolve the name.
+    PYTHON_BIN="${policy_uv_env}/bin/python"
+    PATH="${policy_uv_env}/bin:${PATH}"
+    export PATH CONDA_PREFIX="${policy_uv_env}"
+    echo "[SERVER] Using conda environment: ${policy_uv_env} (${PYTHON_BIN})"
 else
-    policy_uv_env_path="$("${YAML_PYTHON}" - <<PY
-from pathlib import Path
-path = Path("${policy_uv_env}").expanduser()
-print((Path("${SCRIPT_DIR}") / path).resolve() if not path.is_absolute() else path)
-PY
-)"
+    # Conda env name (e.g. RoboDojo): the server runs in the sim env, so the
+    # adapter's dependencies (openai==3.8.0) live there too.
+    source "$(conda info --base)/etc/profile.d/conda.sh"
+    conda activate "${policy_uv_env}"
+    PYTHON_BIN="$(command -v python)"
+    echo "[SERVER] Using conda environment: ${policy_uv_env} (${PYTHON_BIN})"
 fi
 
-if [[ ! -x "${policy_uv_env_path}/.venv/bin/python" ]]; then
-    echo "[SERVER][ERROR] Harness uv environment not found: ${policy_uv_env_path}/.venv" >&2
+if [[ ! -x "${PYTHON_BIN}" ]]; then
+    echo "[SERVER][ERROR] Python not found: ${PYTHON_BIN}" >&2
     exit 1
 fi
 
@@ -54,7 +67,7 @@ exec env \
     PYTHONWARNINGS=ignore::UserWarning \
     PYTHONPATH="${BENCH_ROOT}" \
     CUDA_VISIBLE_DEVICES="${policy_gpu_id}" \
-    "${policy_uv_env_path}/.venv/bin/python" "${XPL_ROOT}/setup_policy_server.py" \
+    "${PYTHON_BIN}" "${XPL_ROOT}/setup_policy_server.py" \
         --config_path "${yaml_file}" \
         --overrides \
             port="${policy_server_port}" \
