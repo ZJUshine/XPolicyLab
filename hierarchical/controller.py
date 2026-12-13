@@ -19,7 +19,7 @@ class HierarchicalController:
         self,
         planner: Any,
         *,
-        completion_mode: str = "guardrail",
+        completion_mode: str = "agent",
         replan_every_chunks: int = 1,
         max_episode_chunks: int = 250,
         max_rejections: int = 2,
@@ -74,12 +74,12 @@ class HierarchicalController:
             "evidence": evidence,
             "executed_chunks": self.total_chunks,
         }
-        if status in {"refused", "finished", "failed", "timeout", "cancelled"}:
+        if status in {"blocked", "completed", "failed", "timeout", "cancelled"}:
             self.terminal = copy.deepcopy(event)
         return copy.deepcopy(event)
 
     def finish(self, status: str, reason: str, *, evidence: str = "") -> dict[str, Any]:
-        if status not in {"refused", "finished", "failed", "timeout", "cancelled"}:
+        if status not in {"blocked", "completed", "failed", "timeout", "cancelled"}:
             raise ValueError(f"Invalid terminal status: {status!r}")
         return self._event(status, decision=status, reason=reason, evidence=evidence)
 
@@ -135,10 +135,10 @@ class HierarchicalController:
         reason = output.get("selection_reason") or decision
         self.last_evidence = evidence
 
-        if decision == "refuse":
-            return self._event("refused", decision="refuse", reason=reason, evidence=evidence)
-        if decision == "finish":
-            return self._event("finished", decision="finish", reason=reason, evidence=evidence)
+        if decision == "blocked":
+            return self._event("blocked", decision="blocked", reason=reason, evidence=evidence)
+        if decision == "request_finish":
+            return self._event("completed", decision="request_finish", reason=reason, evidence=evidence)
 
         instruction = output["instruction"].strip()
         if not instruction:

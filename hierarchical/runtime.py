@@ -63,7 +63,11 @@ class HierarchicalAgentRuntime:
         self.raw_planner = (
             planner
             if planner is not None
-            else OpenAIResponsesPlanner(config.planner, completion_mode=config.completion_mode)
+            else OpenAIResponsesPlanner(
+                config.planner,
+                completion_mode=config.completion_mode,
+                allow_request_finish=config.allow_request_finish,
+            )
         )
         self.harness = AgentHarness(config.planner.image_keys, config.harness)
         self._adapted_planner = _HarnessPlannerAdapter(self.raw_planner, self.harness)
@@ -207,8 +211,8 @@ class HierarchicalAgentRuntime:
             "completion_mode": self.config.completion_mode,
             "goal": self.controller.goal,
             "status": self._last_status,
-            "blocked": self._last_status == "refused",
-            "finished": self._last_status == "finished",
+            "blocked": self._last_status == "blocked",
+            "finished": self._last_status == "completed",
             "reason": self._last_reason,
             "evidence": self._last_evidence,
             "instructions": list(self.controller.instruction_sequence),
@@ -298,7 +302,7 @@ def run_hierarchical_episode(
             print(f"[hierarchical] env{env_idx} planner step rejected (retrying): {decision.reason}", flush=True)
             continue
         if decision.status != "ready":
-            if decision.status == "refused":
+            if decision.status == "blocked":
                 _mark_env_refused(TASK_ENV, env_idx, obs)
             print(
                 f"[hierarchical] env{env_idx} stop ({decision.status}): "
@@ -389,7 +393,7 @@ def run_hierarchical_episode_batch(
                 continue
             if decision.status != "ready":
                 stopped_envs.add(env_idx)
-                if decision.status == "refused":
+                if decision.status == "blocked":
                     _mark_env_refused(TASK_ENV, env_idx, obs)
                 print(
                     f"[hierarchical] env{env_idx} stop ({decision.status}): "

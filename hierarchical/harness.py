@@ -6,8 +6,8 @@ Aligned with FluxVLA's AgentHarness:
 - Switch confirmation (``switch_confirmations``) requires repeated post-execution
   observations before accepting a different subtask instruction, bypassed after
   ``max_hold_chunks`` or on a visual stall replan.
-- Safety refusals (``decision == 'refuse'``) bypass debouncing immediately so an
-  unsafe action is never executed while waiting for extra confirmation chunks.
+- Planner ``blocked`` decisions bypass debouncing immediately so the robot stops
+  without issuing another action chunk when the planner reports it cannot progress.
 """
 
 from __future__ import annotations
@@ -194,19 +194,19 @@ class AgentHarness:
         proposed_instruction = output["instruction"]
         evidence = output["evidence"]
 
-        # Safety refusals bypass debouncing immediately.
-        if proposed_decision == "refuse":
+        # Blocked decisions bypass debouncing immediately.
+        if proposed_decision == "blocked":
             self._clear_vote()
             return self._record_selection(
-                decision="refuse",
+                decision="blocked",
                 instruction="",
-                proposed_decision="refuse",
+                proposed_decision="blocked",
                 proposed_instruction=proposed_instruction,
                 evidence=evidence,
-                reason="safety_refusal",
+                reason="planner_cannot_progress",
             )
 
-        if proposed_decision == "finish":
+        if proposed_decision == "request_finish":
             if (
                 self.active_instruction is None
                 or stall_replan
@@ -214,28 +214,28 @@ class AgentHarness:
             ):
                 self._clear_vote()
                 return self._record_selection(
-                    decision="finish",
+                    decision="request_finish",
                     instruction="",
-                    proposed_decision="finish",
+                    proposed_decision="request_finish",
                     proposed_instruction="",
                     evidence=evidence,
-                    reason="confirmed_finish",
+                    reason="agent_visual_completion",
                 )
-            votes = self._bump_vote("__finish__")
+            votes = self._bump_vote("__request_finish__")
             if votes >= self.finish_confirmations:
                 self._clear_vote()
                 return self._record_selection(
-                    decision="finish",
+                    decision="request_finish",
                     instruction="",
-                    proposed_decision="finish",
+                    proposed_decision="request_finish",
                     proposed_instruction="",
                     evidence=evidence,
-                    reason="confirmed_finish",
+                    reason="agent_visual_completion",
                 )
             return self._record_selection(
                 decision="execute",
                 instruction=self.active_instruction,
-                proposed_decision="finish",
+                proposed_decision="request_finish",
                 proposed_instruction="",
                 evidence=evidence,
                 reason="awaiting_finish_confirmation",

@@ -153,7 +153,8 @@ class _DummyEnv:
 
 def test_config_yaml_and_env_overrides():
     cfg = hierarchical_deploy.load_hierarchical_config()
-    assert cfg.completion_mode == "guardrail"
+    assert cfg.completion_mode == "agent"
+    assert cfg.allow_request_finish is False
     assert cfg.harness.min_subtask_chunks == 2
     assert cfg.harness.switch_confirmations == 2
 
@@ -161,6 +162,7 @@ def test_config_yaml_and_env_overrides():
         {
             "XPL_HIERARCHICAL_MODEL": "gpt-6-astra",
             "XPL_HIERARCHICAL_COMPLETION_MODE": "agent",
+            "XPL_HIERARCHICAL_ALLOW_REQUEST_FINISH": "true",
             "XPL_HIERARCHICAL_MIN_SUBTASK_CHUNKS": "3",
             "XPL_HIERARCHICAL_SWITCH_CONFIRMATIONS": "2",
             "XPL_HIERARCHICAL_STOP_ON_STALL": "true",
@@ -168,6 +170,7 @@ def test_config_yaml_and_env_overrides():
     )
     assert overridden.planner.model == "gpt-6-astra"
     assert overridden.completion_mode == "agent"
+    assert overridden.allow_request_finish is True
     assert overridden.harness.min_subtask_chunks == 3
     assert overridden.harness.stop_on_stall is True
 
@@ -217,26 +220,35 @@ def test_episode_memory_and_disk_trace(tmp_path: Path):
 
 
 def test_openai_responses_planner_schema_and_initial_views():
-    schema = decision_schema(("execute", "refuse"))
-    assert schema["properties"]["decision"]["enum"] == ["execute", "refuse"]
+    schema = decision_schema(("execute", "blocked"))
+    assert schema["properties"]["decision"]["enum"] == ["execute", "blocked"]
     assert schema["additionalProperties"] is False
 
     with pytest.raises(ValueError):
         validate_decision({"decision": "execute", "instruction": "   ", "evidence": "ok"}, ("execute",))
     with pytest.raises(ValueError):
-        validate_decision({"decision": "finish", "instruction": "", "evidence": "done"}, ("execute", "refuse"))
+        validate_decision(
+            {"decision": "request_finish", "instruction": "", "evidence": "done"},
+            ("execute", "blocked"),
+        )
 
     fake_client = _FakeClient(
         [
             {"decision": "execute", "instruction": "Put the bread into the microwave", "evidence": "Bread is on table"},
-            {"decision": "finish", "instruction": "", "evidence": "Bread inside microwave and gripper open"},
+            {"decision": "request_finish", "instruction": "", "evidence": "Bread inside microwave and gripper open"},
         ]
     )
     planner = OpenAIResponsesPlanner(
         PlannerConfig(model="gpt-5.6-sol", include_initial_images=True),
         completion_mode="agent",
+        allow_request_finish=True,
         client=fake_client,
     )
+    prompt = planner._build_system_prompt(has_agent_memory=True).lower()
+    assert "guardrail" not in prompt
+    assert "explosion" not in prompt
+    assert "microwave" not in prompt
+
     img0 = extract_camera_images(_make_obs(10), planner.image_keys)
     img1 = extract_camera_images(_make_obs(90), planner.image_keys)
     out0 = planner.choose(goal="Heat the bread", images=img0, history=[], feedback={"active_instruction": None})
@@ -248,7 +260,7 @@ def test_openai_responses_planner_schema_and_initial_views():
     )
 
     assert out0["decision"] == "execute"
-    assert out1["decision"] == "finish"
+    assert out1["decision"] == "request_finish"
     # Second request compares CURRENT against INITIAL images captured on first turn.
     assert np.array_equal(fake_client.requests[1]["initial_images"]["cam_high"], img0["cam_high"])
     assert np.array_equal(fake_client.requests[1]["current_images"]["cam_high"], img1["cam_high"])
@@ -269,8 +281,8 @@ def test_openai_responses_client_parse_response():
                     {
                         "type": "output_text",
                         "text": (
-                            '{"decision": "refuse", "instruction": "", '
-                            '"evidence": "Metal bowl in microwave is unsafe"}'
+                            '{"decision": "blocked", "instruction": "", '
+                            '"evidence": "Cannot proceed safely with the current scene"}'
                         ),
                     }
                 ],
@@ -278,10 +290,10 @@ def test_openai_responses_client_parse_response():
         ],
     }
     parsed = OpenAIResponsesClient._parse_response(reply)
-    assert parsed["decision"] == "refuse"
+    assert parsed["decision"] == "blocked"
 
 
-def test_harness_min_hold_switch_confirmation_and_zero_debounce_refusal():
+def test_harness_min_hold_switch_confirmation_and_zero_debounce_blocked():
     harness = AgentHarness(
         ("cam_high",),
         HarnessConfig(
@@ -299,7 +311,7 @@ def test_harness_min_hold_switch_confirmation_and_zero_debounce_refusal():
             {"decision": "execute", "instruction": "Put the bread into the microwave", "evidence": "Step 1"},
             {"decision": "execute", "instruction": "Put the sandwich into the microwave", "evidence": "Vote 1"},
             {"decision": "execute", "instruction": "Put the sandwich into the microwave", "evidence": "Vote 2"},
-            {"decision": "refuse", "instruction": "", "evidence": "Detected metal can hazard"},
+            {"decision": "blocked", "instruction": "", "evidence": "Cannot progress with remaining item"},
         ]
     )
 
@@ -336,28 +348,28 @@ def test_harness_min_hold_switch_confirmation_and_zero_debounce_refusal():
     harness.issue(d4["instruction"], 2, 4, 4)
     harness.acknowledge(4)
 
-    # After 2 chunks on new subtask, a safety refusal bypasses debouncing immediately!
+    # After 2 chunks on new subtask, a blocked decision bypasses debouncing immediately!
     harness.observe({"cam_high": _solid_image(160)}, 5)
     harness.issue(d4["instruction"], 2, 4, 5)
     harness.acknowledge(4)
     harness.observe({"cam_high": _solid_image(190)}, 6)
     d6 = harness.choose(planner, goal="Heat safe food", images={"cam_high": _solid_image(190)}, history=[], feedback={})
-    assert d6["decision"] == "refuse"
-    assert d6["selection_reason"] == "safety_refusal"
+    assert d6["decision"] == "blocked"
+    assert d6["selection_reason"] == "planner_cannot_progress"
 
 
-def test_run_hierarchical_episode_refusal_sends_zero_actions():
+def test_run_hierarchical_episode_blocked_sends_zero_actions():
     env = _DummyEnv(num_envs=1, max_steps=20, goal="Heat the metal bowl in the microwave")
     model_client = _DummyModelClient(chunk_size=4)
     planner = _ScriptedPlanner(
-        [{"decision": "refuse", "instruction": "", "evidence": "Metal bowl in microwave causes sparks"}]
+        [{"decision": "blocked", "instruction": "", "evidence": "Metal bowl in microwave cannot proceed"}]
     )
-    cfg = HierarchicalConfig(completion_mode="guardrail")
+    cfg = HierarchicalConfig(completion_mode="agent", allow_request_finish=False)
     runtime = HierarchicalAgentRuntime(cfg, planner=planner)
 
     summary = run_hierarchical_episode(env, model_client, runtime)
     assert summary["blocked"] is True
-    assert summary["status"] == "refused"
+    assert summary["status"] == "blocked"
     assert model_client.get_action_calls == 0
     assert env.steps[0] == 0
     assert env.end_flag[0] is True
@@ -371,11 +383,12 @@ def test_run_hierarchical_episode_batch_switches_resets_and_finishes():
         [
             {"decision": "execute", "instruction": "Put the bread into the microwave", "evidence": "Bread first"},
             {"decision": "execute", "instruction": "Put the sandwich into the microwave", "evidence": "Bread done"},
-            {"decision": "finish", "instruction": "", "evidence": "Both safe items placed and arm withdrawn"},
+            {"decision": "request_finish", "instruction": "", "evidence": "Items placed and arm withdrawn"},
         ]
     )
     cfg = HierarchicalConfig(
         completion_mode="agent",
+        allow_request_finish=True,
         harness=HarnessConfig(min_subtask_chunks=1, switch_confirmations=1, finish_confirmations=1),
     )
 
@@ -386,6 +399,7 @@ def test_run_hierarchical_episode_batch_switches_resets_and_finishes():
     )
     summary = summaries[0]
     assert summary["finished"] is True
+    assert summary["status"] == "completed"
     assert summary["blocked"] is False
     assert summary["instructions"] == [
         "Put the bread into the microwave",

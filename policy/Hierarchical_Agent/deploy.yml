@@ -20,9 +20,10 @@ policy_uv_env_path: ../Pi_05/openpi
 train_config_name: pi05_base_aloha_full_sim_arx-x5_seed_0
 repo_id: arx_x5_sim
 
-# High-level closed-loop planner + AgentHarness settings (inspired by FluxVLA)
+# High-level closed-loop planner + AgentHarness settings (aligned with FluxVLA)
 hierarchical:
-  completion_mode: guardrail  # disabled | guardrail | agent
+  completion_mode: agent  # disabled | agent
+  allow_request_finish: false  # false: execute + blocked; true: execute + blocked + request_finish
   replan_every_chunks: 1
   max_episode_chunks: 250
   max_rejections: 2
@@ -32,7 +33,7 @@ hierarchical:
     model: gpt-5.6-sol
     base_url: null
     api_key_env: "OPENAI_API_KEY,ARK_API_KEY"
-    reasoning_effort: low
+    reasoning_effort: medium
     max_output_tokens: 4096
     request_timeout: 120.0
     max_retries: 2

@@ -10,7 +10,7 @@ from typing import Any
 
 import yaml
 
-COMPLETION_MODES = frozenset({"disabled", "guardrail", "agent"})
+COMPLETION_MODES = frozenset({"disabled", "agent"})
 DEFAULT_IMAGE_KEYS = ("cam_high", "cam_left_wrist", "cam_right_wrist")
 
 
@@ -35,6 +35,45 @@ def _parse_bool(raw: str) -> bool:
     raise ValueError(f"Invalid boolean value: {raw!r}")
 
 
+def load_dotenv_file(env_file: str | Path | None = None) -> dict[str, str]:
+    """Load key=value pairs from ``.env.hierarchical`` without mutating ``os.environ``.
+
+    Search order when ``env_file`` is omitted:
+    1. ``$XPL_HIERARCHICAL_ENV_FILE`` (if set)
+    2. ``./.env.hierarchical`` (current working directory)
+    3. ``<repo_root>/.env.hierarchical`` (parent of ``XPolicyLab/``)
+    """
+    candidates: list[Path] = []
+    if env_file is not None:
+        candidates.append(Path(env_file).expanduser())
+    else:
+        explicit = os.environ.get("XPL_HIERARCHICAL_ENV_FILE", "").strip()
+        if explicit:
+            candidates.append(Path(explicit).expanduser())
+        candidates.append(Path.cwd() / ".env.hierarchical")
+        candidates.append(Path(__file__).resolve().parents[2] / ".env.hierarchical")
+
+    target = next((p for p in candidates if p.is_file()), None)
+    if target is None:
+        return {}
+
+    parsed: dict[str, str] = {}
+    try:
+        lines = target.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        raw_key, raw_val = stripped.split("=", 1)
+        key = raw_key.strip().removeprefix("export ").strip()
+        val = raw_val.strip().strip("'\"")
+        if key and val:
+            parsed[key] = val
+    return parsed
+
+
 @dataclass(frozen=True)
 class PlannerConfig:
     """Settings for the OpenAI Responses API high-level planner."""
@@ -43,7 +82,7 @@ class PlannerConfig:
     base_url: str | None = None
     api_key: str | None = field(default=None, repr=False)
     api_key_env: str = "OPENAI_API_KEY,ARK_API_KEY"
-    reasoning_effort: str | None = "low"
+    reasoning_effort: str | None = "medium"
     max_output_tokens: int = 4096
     request_timeout: float = 120.0
     max_retries: int = 2
@@ -175,9 +214,18 @@ class HarnessConfig:
 
 @dataclass(frozen=True)
 class HierarchicalConfig:
-    """Top-level configuration for the XPolicyLab open-vocab Hierarchical Agent."""
+    """Top-level configuration for the XPolicyLab open-vocab Hierarchical Agent.
 
-    completion_mode: str = "guardrail"
+    Mirrors FluxVLA's completion controls:
+    - ``completion_mode="disabled"``: select ``execute`` only (no stop controls).
+    - ``completion_mode="agent", allow_request_finish=False``: allow ``execute`` or
+      ``blocked`` (environment owns normal episode completion).
+    - ``completion_mode="agent", allow_request_finish=True``: allow ``execute``,
+      ``blocked``, or ``request_finish`` (agent visual completion).
+    """
+
+    completion_mode: str = "agent"
+    allow_request_finish: bool = False
     replan_every_chunks: int = 1
     max_episode_chunks: int = 250
     max_rejections: int = 2
@@ -191,6 +239,10 @@ class HierarchicalConfig:
             raise ValueError(
                 f"completion_mode must be one of {sorted(COMPLETION_MODES)}, got {self.completion_mode!r}"
             )
+        if type(self.allow_request_finish) is not bool:
+            raise ValueError("allow_request_finish must be a bool")
+        if self.completion_mode == "disabled" and self.allow_request_finish:
+            raise ValueError("completion_mode='disabled' forbids allow_request_finish=True")
         _positive_int("replan_every_chunks", self.replan_every_chunks)
         _positive_int("max_episode_chunks", self.max_episode_chunks)
         _positive_int("max_rejections", self.max_rejections)
@@ -221,9 +273,21 @@ class HierarchicalConfig:
         section = loaded.get("hierarchical", loaded)
         return cls.from_dict(section)
 
-    def with_env_overrides(self, env: Mapping[str, str] | None = None) -> HierarchicalConfig:
-        """Apply optional ``XPL_HIERARCHICAL_*`` / ``OPENAI_*`` environment overrides."""
-        environ = os.environ if env is None else env
+    def with_env_overrides(
+        self,
+        env: Mapping[str, str] | None = None,
+        *,
+        env_file: str | Path | None = None,
+    ) -> HierarchicalConfig:
+        """Apply optional ``.env.hierarchical`` + ``XPL_HIERARCHICAL_*`` / ``OPENAI_*`` overrides.
+
+        Precedence: explicit ``env`` / process ``os.environ`` > ``.env.hierarchical`` > YAML defaults.
+        """
+        if env is None:
+            dotenv = load_dotenv_file(env_file)
+            environ: Mapping[str, str] = {**dotenv, **{k: v for k, v in os.environ.items() if v}}
+        else:
+            environ = env
         planner_kwargs = dict(self.planner.__dict__)
         harness_kwargs = dict(self.harness.__dict__)
         memory_kwargs = dict(self.harness.memory.__dict__)
@@ -236,7 +300,7 @@ class HierarchicalConfig:
 
         if environ.get("XPL_HIERARCHICAL_BASE_URL"):
             planner_kwargs["base_url"] = environ["XPL_HIERARCHICAL_BASE_URL"].strip()
-        elif environ.get("OPENAI_BASE_URL") and not planner_kwargs.get("base_url"):
+        elif environ.get("OPENAI_BASE_URL"):
             planner_kwargs["base_url"] = environ["OPENAI_BASE_URL"].strip()
 
         if environ.get("XPL_HIERARCHICAL_API_KEY_ENV"):
@@ -244,12 +308,27 @@ class HierarchicalConfig:
         elif environ.get("OPENAI_API_KEY_ENV"):
             planner_kwargs["api_key_env"] = environ["OPENAI_API_KEY_ENV"].strip()
 
+        if environ.get("XPL_HIERARCHICAL_API_KEY"):
+            planner_kwargs["api_key"] = environ["XPL_HIERARCHICAL_API_KEY"].strip()
+        elif not planner_kwargs.get("api_key"):
+            for key_name in planner_kwargs.get("api_key_env", "OPENAI_API_KEY,ARK_API_KEY").split(","):
+                val = environ.get(key_name.strip(), "").strip()
+                if val:
+                    planner_kwargs["api_key"] = val
+                    break
+
+        if environ.get("XPL_HIERARCHICAL_PROXY"):
+            planner_kwargs["proxy"] = environ["XPL_HIERARCHICAL_PROXY"].strip()
+
         if environ.get("XPL_HIERARCHICAL_REASONING_EFFORT"):
             effort = environ["XPL_HIERARCHICAL_REASONING_EFFORT"].strip()
             planner_kwargs["reasoning_effort"] = None if effort.lower() == "none" else effort
 
         if environ.get("XPL_HIERARCHICAL_COMPLETION_MODE"):
             top_kwargs["completion_mode"] = environ["XPL_HIERARCHICAL_COMPLETION_MODE"].strip()
+
+        if environ.get("XPL_HIERARCHICAL_ALLOW_REQUEST_FINISH"):
+            top_kwargs["allow_request_finish"] = _parse_bool(environ["XPL_HIERARCHICAL_ALLOW_REQUEST_FINISH"])
 
         if environ.get("XPL_HIERARCHICAL_TRACE_DIR"):
             memory_kwargs["trace_dir"] = environ["XPL_HIERARCHICAL_TRACE_DIR"].strip()
