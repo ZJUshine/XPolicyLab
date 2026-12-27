@@ -1,0 +1,35 @@
+# PokeBot RoboAPI (poke-aurora-dual) cloud policy adapter (zero local GPU weights).
+# Env vars (loaded from process env or repo-root .env.roboapi):
+#   PLATFORM_API_KEY   (required)
+#   PLATFORM_BASE_URL  (default: https://api.pokebot.com/v1)
+#   PLATFORM_MODEL     (default: poke-aurora-dual)
+#   PLATFORM_ROBOT     (default: yam)
+
+policy_name: PokeBot_RoboAPI
+protocol: ws
+host: localhost
+port: null
+
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: ee
+gpu_id: null
+eval_batch: false
+
+policy_conda_env: RoboDojo
+
+# API settings (overridden by PLATFORM_* env vars if set)
+base_url: https://api.pokebot.com/v1
+model_id: poke-aurora-dual
+robot_id: yam
+jpeg_quality: 90
+request_timeout: 60.0
+
+# Action chunk slicing: official dual-arm default range is [10, 42) out of 50 rows.
+chunk_start: 10
+chunk_end: 42
+replan_steps: 24
+default_instruction: ""

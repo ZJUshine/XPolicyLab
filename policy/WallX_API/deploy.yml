@@ -1,0 +1,35 @@
+# X2Robot Wall-X MaaS WebSocket API policy adapter (zero local GPU weights).
+# Env vars (loaded from process env or repo-root .env.x2robot):
+#   WALLX_API_KEY    (required)
+#   WALLX_WS_URL     (default: wss://maas-api.x2robot.com/v1/vla/wallx)
+#   WALLX_EMBODIMENT (default: teletwin_desktop/gripper-g)
+
+policy_name: WallX_API
+protocol: ws
+host: localhost
+port: null
+
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: ee
+gpu_id: null
+eval_batch: false
+
+policy_conda_env: RoboDojo
+
+# API settings (overridden by WALLX_* env vars if set)
+ws_url: wss://maas-api.x2robot.com/v1/vla/wallx
+embodiment: agilex
+normalization: provided
+use_history: true
+jpeg_quality: 90
+open_timeout: 30.0
+recv_timeout: 60.0
+
+# Action execution
+action_start_index: 0
+replan_steps: 16
+default_instruction: ""
