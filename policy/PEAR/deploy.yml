@@ -1,0 +1,50 @@
+# PEAR (mit-han-lab/pear, Qwen3.8-27B-PEAR) Direct EEF settings for RoboDojo / RoboSafeJanus.
+# Runtime overrides are supported via PEAR_<NAME> environment variables
+# (e.g., PEAR_API_BASE, PEAR_MODEL, PEAR_API_KEY, PEAR_MAX_TURNS, PEAR_STALL_LIMIT,
+# PEAR_CONTEXT_LIMIT, PEAR_TEMPERATURE, PEAR_TOP_P, PEAR_TOP_K, PEAR_TIMEOUT_S).
+policy_name: PEAR
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: joint
+gpu_id: null
+eval_batch: false
+
+# Lightweight Python 3.11 policy server using standard-library HTTP + PIL + numpy.
+# Runs directly in the RoboDojo conda env without extra SDK dependencies; the 27B
+# PEAR checkpoint is hosted separately by a persistent vLLM OpenAI-compatible server.
+policy_conda_env: RoboDojo
+
+# -- vLLM endpoint & sampling (matches pear/deploy/station/agent_loop/clients/vllm.py) ----------
+api_base: http://127.0.0.1:18090/v1
+api_key: local-eval
+model: qwen3_8_27b_pear
+temperature: 1.0
+top_p: 0.95
+top_k: -1
+repetition_penalty: 1.0
+enable_thinking: true
+preserve_thinking: true
+reasoning_effort: ""  # empty = keep model default (omit from chat_template_kwargs)
+max_output_tokens: null
+
+# -- episode limits & perception ----------------------------------------------------------------
+max_turns: 100
+context_limit: 260096
+max_images: 1016
+stall_limit: 5
+timeout_s: 600.0
+jpeg_quality: 95
+image_uuid_cache: true
+
+# -- plumbing -----------------------------------------------------------------------------------
+poll_s: 20.0
+wrap_up_s: 30.0
+ws_ping_interval_s: 20.0
+ws_ping_timeout_s: 60.0
+result_dir: results
