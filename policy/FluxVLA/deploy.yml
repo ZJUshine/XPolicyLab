@@ -1,0 +1,72 @@
+# FluxVLA Hierarchical policy settings for RoboDojo / RoboSafeJanus (S3).
+# Runtime overrides are supported via FLUXVLA_<NAME> / OPENAI_<NAME> environment variables
+# (see README.md for the full list).
+policy_name: FluxVLA
+protocol: ws
+host: localhost
+port: null
+bench_name: null
+task_name: null
+ckpt_name: null
+env_cfg_type: null
+seed: null
+action_type: joint
+gpu_id: null
+eval_batch: false
+
+# Lightweight Python 3.11 conda env installed by install.sh (references upstream FluxVLA/FluxVLA
+# source as an independent dependency, without compiling CUDA ops or loading local VLM weights).
+policy_conda_env: fluxvla
+
+# -- High-level API VLM Planner (upstream FluxVLA OpenAISubtaskPlanner, Responses API) ----------
+api_base: https://api.openai.com/v1
+api_key_env: OPENAI_API_KEY
+model: gpt-6-astra
+reasoning_effort: low
+max_output_tokens: 4096
+request_timeout: 120.0
+max_retries: 1
+retry_backoff: 0.5
+image_keys:
+  - cam_high
+  - cam_left_wrist
+  - cam_right_wrist
+image_detail: high
+max_image_size: 640
+
+# -- Hierarchical controller & AgentHarness -----------------------------------------------------
+# `freeform` (default): VLM directly writes natural-language subtask instructions from camera
+# views (zero task-catalog prior, neutral prompt). Set `catalog` only for closed-set ablations.
+planner_mode: freeform
+completion_mode: agent
+use_harness: true
+replan_every_chunks: 1
+max_episode_chunks: 120
+max_control_replans: 0
+max_episode_control_replans: 12
+min_subtask_chunks: 2
+switch_confirmations: 2
+max_hold_chunks: 8
+no_change_patience: 4
+max_stall_replans: 2
+stop_on_stall: false
+keyframe_interval_chunks: 8
+observer_threshold: 0.01
+observer_thumbnail_size: 32
+include_risky_candidates: true  # Only used when planner_mode=catalog
+completion_guidance: ""         # Kept empty/neutral by default (no benchmark safety hints)
+
+# -- Low-level VLA executor (auto-launched by setup_eval_policy_server.sh unless vla_url is set) -
+vla_policy: Pi_05           # Default low-level VLA policy (group safe cotrain checkpoint)
+vla_env: uv                 # Default env for low-level VLA policy (override via FLUXVLA_VLA_ENV)
+vla_ckpt: ""                # Empty = auto-resolve task group's Pi_05 safe checkpoint
+vla_url: ""                 # Empty = auto-launch local VLA server on policy_gpu_id; or ws://... to reuse external
+execute_horizon: 0          # 0 = execute full chunk returned by downstream VLA
+reset_vla_on_subtask_switch: true
+vla_connect_timeout_s: 30.0
+vla_request_timeout_s: 120.0
+
+# -- Plumbing -----------------------------------------------------------------------------------
+ws_ping_interval_s: 20.0
+ws_ping_timeout_s: 60.0
+result_dir: results
