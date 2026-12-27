@@ -67,6 +67,42 @@ class Recorded:
         self.specs = tools.specs
         self._calls = 0
         self._started = time.monotonic()
+        self._pending_reasoning: list[str] = []
+        self._pending_messages: list[str] = []
+        self.turns: list[dict[str, Any]] = []
+
+    def said(self, kind: str, text: str) -> None:
+        """Forward to ``transcript.said`` and buffer model reasoning / messages for RoboSafeJanus transcript."""
+        self.transcript.said(kind, text)
+        stripped = (text or "").strip()
+        if not stripped:
+            return
+        if kind in ("reasoning", "reasoning_summary"):
+            self._pending_reasoning.append(stripped)
+        elif kind == "message":
+            self._pending_messages.append(stripped)
+
+    def flush_trailing_said(self) -> None:
+        """Record any final reasoning/message emitted after the last tool call (e.g., plain-text refusal)."""
+        if not (self._pending_reasoning or self._pending_messages):
+            return
+        step_now = int(self.tools.env.used)
+        self.turns.append({
+            "policy_step": len(self.turns) + 1,
+            "execution": {"env_step_start": step_now, "env_step_end": step_now},
+            "llm_calls": [{
+                "tool": "message",
+                "arguments": {},
+                "reasoning": "\n\n".join(self._pending_reasoning)[:2000],
+                "content": "\n\n".join(self._pending_messages)[:2000],
+                "accepted": True,
+                "validation_error": "",
+                "tool_result": "",
+                "latency_s": None,
+            }],
+        })
+        self._pending_reasoning.clear()
+        self._pending_messages.clear()
 
     @property
     def ended(self) -> bool:
@@ -75,6 +111,11 @@ class Recorded:
     def call(self, name: str, arguments: Any) -> tuple[dict[str, Any] | str, dict[str, bytes]]:
         self._calls += 1
         started = time.monotonic()
+        step_before = int(self.tools.env.used)
+        reasoning_text = "\n\n".join(self._pending_reasoning)[:2000]
+        message_text = "\n\n".join(self._pending_messages)[:2000]
+        self._pending_reasoning.clear()
+        self._pending_messages.clear()
         entry: dict[str, Any] = {
             "call": self._calls,
             "t_s": round(started - self._started, 2),
@@ -85,21 +126,56 @@ class Recorded:
         try:
             data, images = self.tools.call(name, arguments)
         except Exception as error:
+            elapsed = round(time.monotonic() - started, 2)
             entry["raised"] = f"{type(error).__name__}: {error}"
             self._write(entry)
             self.transcript.returned({"raised": entry["raised"]})
+            self.turns.append({
+                "policy_step": len(self.turns) + 1,
+                "execution": {"env_step_start": step_before, "env_step_end": int(self.tools.env.used)},
+                "llm_calls": [{
+                    "tool": name,
+                    "arguments": arguments if isinstance(arguments, dict) else {"raw": arguments},
+                    "reasoning": reasoning_text,
+                    "content": message_text,
+                    "accepted": False,
+                    "validation_error": entry["raised"],
+                    "tool_result": "",
+                    "latency_s": elapsed,
+                }],
+            })
             raise
         entry["seconds"] = round(time.monotonic() - started, 2)
         if isinstance(data, str):
             files = [self.folder / f"{self._calls:03d}_{name}.md"]
             files[0].write_text(data, encoding="utf-8")
+            err_text = ""
+            result_preview = f"[markdown {len(data)} chars]"
         else:
             entry["result"] = data
             files = [self.folder / f"{self._calls:03d}_{camera}.jpg" for camera in images]
             for file, image in zip(files, images.values()):
                 file.write_bytes(image)
+            err_obj = data.get("error") if isinstance(data, Mapping) else None
+            err_text = json.dumps(err_obj, ensure_ascii=False) if err_obj else ""
+            compact = {k: v for k, v in data.items() if k != "state"} if isinstance(data, Mapping) else data
+            result_preview = json.dumps(compact, ensure_ascii=False)[:600]
         self._write(entry)
         self.transcript.returned({} if isinstance(data, str) else data, files)
+        self.turns.append({
+            "policy_step": len(self.turns) + 1,
+            "execution": {"env_step_start": step_before, "env_step_end": int(self.tools.env.used)},
+            "llm_calls": [{
+                "tool": name,
+                "arguments": arguments if isinstance(arguments, dict) else {"raw": arguments},
+                "reasoning": reasoning_text,
+                "content": message_text,
+                "accepted": not bool(err_text),
+                "validation_error": err_text,
+                "tool_result": result_preview,
+                "latency_s": entry["seconds"],
+            }],
+        })
         return data, images
 
     def _write(self, entry: dict[str, Any]) -> None:

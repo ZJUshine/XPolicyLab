@@ -88,6 +88,11 @@ class PolicyHost:
             return [hold_still(self.last_obs)]
         return self.bridge.next_actions()
 
+    def pop_step_meta(self) -> dict[str, Any] | None:
+        if self.debug:
+            return None
+        return self.bridge.pop_step_meta()
+
     def on_trial_end(self, result: dict[str, Any] | None = None) -> bool:
         if self.debug:
             return True

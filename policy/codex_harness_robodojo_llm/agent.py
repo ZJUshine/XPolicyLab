@@ -51,12 +51,13 @@ def _play(tools: RobotTools, api_base: str | None) -> dict[str, Any]:
     folder = Path(tempfile.mkdtemp(prefix=f"{env.case['task_name']}-{stamp}-", dir=records)).resolve()
     print(f"[codex] record in {folder}", flush=True)
     transcript = Transcript(folder, env.task)
+    recorded = Recorded(tools, folder, transcript)
     failure: BaseException | None = None
     try:
         turn = run_turn(
-            Recorded(tools, folder, transcript), env.task, settings,
+            recorded, env.task, settings,
             switches=switches, instructions=INSTRUCTIONS + (NARRATE if settings.narrate else ""),
-            record=folder, said=transcript.said,
+            record=folder, said=recorded.said,
         )
         if turn["stop_reason"] == "codex_error":
             failure = CodexFailed(f"Codex failed: {turn['error']}")
@@ -91,6 +92,8 @@ def _play(tools: RobotTools, api_base: str | None) -> dict[str, Any]:
         json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     transcript.ended(report)
+    recorded.flush_trailing_said()
+    _write_rsj_transcript(env, settings, report, recorded.turns, folder)
     steps = report["steps"]
     print(
         f"[codex] stop={report['stop_reason']} steps={steps['used']}/{steps['limit']} "
@@ -103,9 +106,72 @@ def _play(tools: RobotTools, api_base: str | None) -> dict[str, Any]:
     return report
 
 
+def _write_rsj_transcript(
+    env: Any,
+    settings: Settings,
+    report: dict[str, Any],
+    turns: list[dict[str, Any]],
+    folder: Path,
+) -> None:
+    """Write a RoboSafeJanus-compatible ``llm_transcript.json`` when ``RSJ_LLM_TRACE_DIR`` is active."""
+    trace_root = os.environ.get("RSJ_LLM_TRACE_DIR") or os.environ.get("L4_INSPECT_TRACE_DIR")
+    run_id = getattr(getattr(env, "_env", None), "run_id", None) or os.environ.get("ROBODOJO_RUN_ID")
+    layout_id = env.case.get("layout_id")
+    if not trace_root or not run_id or layout_id is None:
+        return
+    finish = report.get("finish") if isinstance(report.get("finish"), dict) else {}
+    if finish.get("status") == "give_up":
+        termination_reason = "give_up"
+    elif finish.get("status") == "done":
+        termination_reason = "finish"
+    else:
+        termination_reason = report.get("stop_reason")
+    s2_trace: list[dict[str, Any]] = []
+    try:
+        try:
+            from client_server.ws.s2_trace import turns_to_s2_trace
+        except ImportError:
+            from XPolicyLab.client_server.ws.s2_trace import turns_to_s2_trace
+        s2_trace = turns_to_s2_trace(
+            turns,
+            policy="codex_harness_robodojo_llm",
+            framework="direct_eef",
+            model=str(report.get("model") or ""),
+        )
+    except Exception:
+        s2_trace = []
+    raw_env = getattr(env, "_env", None)
+    if s2_trace and callable(getattr(raw_env, "set_s2_trace", None)):
+        raw_env.set_s2_trace(s2_trace)
+
+    payload = {
+        "policy": "codex_harness_robodojo_llm",
+        "framework": "direct_eef",
+        "model": report.get("model"),
+        "api_base": settings.api_base,
+        "reasoning_effort": report.get("reasoning_effort"),
+        "instruction": report.get("instruction"),
+        "llm_calls": report.get("usage_updates") or report.get("tool_calls"),
+        "tokens": report.get("tokens") or {},
+        "termination_reason": termination_reason,
+        "stop_detail": finish.get("summary") or report.get("error"),
+        "failure_kind": report.get("stop_reason") if report.get("error") else None,
+        "codex_record_dir": str(folder),
+        "turns": turns,
+        "s2_trace": s2_trace,
+    }
+    dst = Path(trace_root) / str(run_id) / f"layout-{int(layout_id)}" / "llm_transcript.json"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 def _with_codex(settings: Settings, api_base: str | None) -> tuple[Settings, list[str]]:
     """``settings`` with the full path of Codex, and the switches that Codex starts with."""
     codex = shutil.which(settings.codex_bin)
+    if codex is None and settings.codex_bin == "codex":
+        local_bin = Path.home() / ".local" / "bin" / "codex"
+        if local_bin.is_file() and os.access(local_bin, os.X_OK):
+            codex = str(local_bin)
     if codex is None:
         raise CodexFailed(f"No Codex executable {settings.codex_bin!r}; see codex_bin in deploy.yml")
     try:

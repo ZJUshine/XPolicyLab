@@ -32,6 +32,7 @@ class Bridge:
         self._finished = False
         self._verdict: dict | None = None
         self._abandoned = False
+        self._pending_s2_trace: list[dict[str, Any]] = []
         self.actions_out = 0
         self.waits = 0
         self.created = time.time()
@@ -111,6 +112,21 @@ class Bridge:
                 self._raise_if_over()
                 self._cv.wait(1.0)
             return self._obs_seq, self._obs
+
+    def push_s2_trace(self, events: list[dict[str, Any]] | dict[str, Any]) -> None:
+        items = events if isinstance(events, list) else [events]
+        if not items:
+            return
+        with self._cv:
+            self._pending_s2_trace.extend(items)
+
+    def pop_step_meta(self) -> dict[str, Any] | None:
+        with self._cv:
+            if not self._pending_s2_trace:
+                return None
+            out = list(self._pending_s2_trace)
+            self._pending_s2_trace.clear()
+            return {"s2_trace": out}
 
     def finish(self) -> None:
         """No more actions: the client ends the episode and RoboDojo judges the scene as it stands."""

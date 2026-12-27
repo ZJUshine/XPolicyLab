@@ -28,6 +28,9 @@ class Model(ModelTemplate):
     def get_action(self):
         return self.host.get_action()
 
+    def pop_step_meta(self):
+        return self.host.pop_step_meta()
+
     def on_trial_end(self, result=None):
         return self.host.on_trial_end(result)
 

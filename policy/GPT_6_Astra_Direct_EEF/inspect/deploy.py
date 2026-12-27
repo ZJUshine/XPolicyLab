@@ -454,6 +454,27 @@ def _write_transcript(
     path = _transcript_path(directory, run_id, layout_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     secrets = _transcript_secrets(env)
+    turns_list = turns or []
+    s2_trace: list[dict[str, Any]] = []
+    try:
+        try:
+            from client_server.ws.s2_trace import turns_to_s2_trace
+        except ImportError:
+            from XPolicyLab.client_server.ws.s2_trace import turns_to_s2_trace
+        _model_name = ""
+        if policy is not None and hasattr(policy, "audit_config"):
+            _model_name = str((policy.audit_config() or {}).get("model") or "")
+        s2_trace = turns_to_s2_trace(
+            turns_list,
+            policy="GPT_6_Astra_Direct_EEF",
+            framework="direct_eef",
+            model=_model_name,
+        )
+    except Exception:
+        s2_trace = []
+    if s2_trace and callable(getattr(task_env, "set_s2_trace", None)):
+        task_env.set_s2_trace(s2_trace)
+
     if policy is None or not hasattr(policy, "audit_config"):
         result = _sanitize_for_transcript(
             {
@@ -467,7 +488,8 @@ def _write_transcript(
                 "failure_kind": failure_kind,
                 "error_message": error_message,
                 "official_success": list(getattr(task_env, "success", [])),
-                "turns": turns or [],
+                "turns": turns_list,
+                "s2_trace": s2_trace,
                 "transcript": (
                     policy.transcript() if policy is not None and hasattr(policy, "transcript") else []
                 ),
@@ -493,7 +515,8 @@ def _write_transcript(
             "error_message": error_message,
             "official_success": list(getattr(task_env, "success", [])),
             "policy_config": policy_config,
-            "turns": turns or [],
+            "turns": turns_list,
+            "s2_trace": s2_trace,
             "transcript": policy.transcript(),
         },
         secrets,

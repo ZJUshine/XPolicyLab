@@ -37,6 +37,13 @@ from utils import (
     save_async,
 )
 
+# Debug tensor dumping (latents_*.pt / actions_*.pt / obs_data_*.pt) used to be
+# unconditional and grew to hundreds of GB across eval episodes. Nothing in the
+# repo reads those files, so it is off by default; set LINGBOT_VA_SAVE_DEBUG=1
+# to reproduce the upstream behaviour for one run.
+SAVE_DEBUG_TENSORS = os.environ.get("LINGBOT_VA_SAVE_DEBUG", "0").lower() in (
+    "1", "true", "yes")
+
 
 class VA_Server:
 
@@ -437,7 +444,8 @@ class VA_Server:
 
         self.exp_name = f"{prompt}_{time.strftime('%Y%m%d_%H%M%S')}" if prompt else "default"
         self.exp_save_root = os.path.join(self.save_root, 'real', self.exp_name)
-        os.makedirs(self.exp_save_root, exist_ok=True)
+        if SAVE_DEBUG_TENSORS:
+            os.makedirs(self.exp_save_root, exist_ok=True)
         torch.cuda.empty_cache()
 
     def _infer(self, obs, frame_st_id=0):
@@ -562,8 +570,9 @@ class VA_Server:
 
         actions[:, ~self.action_mask] *= 0
 
-        save_async(latents, os.path.join(self.exp_save_root, f'latents_{frame_st_id}.pt'))
-        save_async(actions, os.path.join(self.exp_save_root, f'actions_{frame_st_id}.pt'))
+        if SAVE_DEBUG_TENSORS:
+            save_async(latents, os.path.join(self.exp_save_root, f'latents_{frame_st_id}.pt'))
+            save_async(actions, os.path.join(self.exp_save_root, f'actions_{frame_st_id}.pt'))
 
         actions = self.postprocess_action(actions)
         torch.cuda.empty_cache()
@@ -572,7 +581,8 @@ class VA_Server:
     def _compute_kv_cache(self, obs):
         ### optional async save obs for debug
         self.transformer.clear_pred_cache(self.cache_name)
-        save_async(obs['obs'], os.path.join(self.exp_save_root, f'obs_data_{self.frame_st_id}.pt'))
+        if SAVE_DEBUG_TENSORS:
+            save_async(obs['obs'], os.path.join(self.exp_save_root, f'obs_data_{self.frame_st_id}.pt'))
         latent_model_input = self._encode_obs(obs)
         if self.frame_st_id == 0:
             latent_model_input = torch.cat(

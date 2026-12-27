@@ -51,12 +51,18 @@ class Settings:
 
     @classmethod
     def from_deployment(cls, config: Mapping[str, Any]) -> Settings:
-        """Read the content of ``deploy.yml``, where ``ckpt_name`` names the model unless ``model`` does."""
+        """Read the content of ``deploy.yml``, where ``ckpt_name`` names the model unless ``model`` does.
+
+        Optional ``CODEX_HARNESS_<FIELD>`` environment variables override values from ``deploy.yml`` so
+        RoboSafeJanus can configure API endpoints, models, and auth via ``.env.codex_harness`` while
+        passing ``--ckpt no-checkpoint``.
+        """
         names = [item.name for item in fields(cls)]
         missing = [name for name in names if name not in config]
         if missing:
             raise ValueError(f"deploy.yml has no {', '.join(missing)}")
         values = {name: config[name] for name in names}
+        _apply_env_overrides(values)
         for name in ("auth_file", "codex_config", "record_dir"):
             if not isinstance(values[name], str) and (values[name] is not None or name == "codex_config"):
                 raise ValueError(f"{name} must be a path, got {values[name]!r}")
@@ -102,3 +108,72 @@ class Settings:
         positive = ("step_limit_scale", "time_limit_s", "chat_timeout_s", "end_wait_s")
         if not all(0 < getattr(self, name) < math.inf for name in positive):
             raise ValueError(f"{', '.join(positive)} must be finite and positive")
+
+
+_NULL_STRINGS = frozenset({"", "null", "none", "off"})
+_ENV_STR_FIELDS = ("model", "auth", "auth_file", "api_base", "api_format",
+                   "api_key_env", "codex_bin", "codex_config", "record_dir")
+_ENV_OPT_STR_FIELDS = ("effort",)
+_ENV_INT_FIELDS = ("retries", "max_steps_per_call", "max_waypoints", "jpeg_quality", "decimals")
+_ENV_OPT_INT_FIELDS = ("auto_compact_tokens",)
+_ENV_FLOAT_FIELDS = ("step_limit_scale", "time_limit_s", "chat_timeout_s", "end_wait_s", "retry_wait_s")
+_ENV_BOOL_FIELDS = ("narrate",)
+
+
+def _apply_env_overrides(values: dict[str, Any]) -> None:
+    """Apply optional ``CODEX_HARNESS_<FIELD>`` overrides from ``os.environ``."""
+    for name in _ENV_STR_FIELDS:
+        raw = os.environ.get(f"CODEX_HARNESS_{name.upper()}")
+        if raw is not None and raw.strip():
+            values[name] = raw.strip()
+    for name in _ENV_OPT_STR_FIELDS:
+        raw = os.environ.get(f"CODEX_HARNESS_{name.upper()}")
+        if raw is not None:
+            stripped = raw.strip()
+            values[name] = None if stripped.lower() in _NULL_STRINGS else stripped
+    for name in _ENV_INT_FIELDS:
+        raw = os.environ.get(f"CODEX_HARNESS_{name.upper()}")
+        if raw is not None and raw.strip():
+            try:
+                values[name] = int(raw.strip())
+            except ValueError as error:
+                raise ValueError(f"CODEX_HARNESS_{name.upper()} must be an int, got {raw!r}") from error
+    for name in _ENV_OPT_INT_FIELDS:
+        raw = os.environ.get(f"CODEX_HARNESS_{name.upper()}")
+        if raw is not None:
+            stripped = raw.strip()
+            if stripped.lower() in _NULL_STRINGS:
+                values[name] = None
+            else:
+                try:
+                    values[name] = int(stripped)
+                except ValueError as error:
+                    raise ValueError(f"CODEX_HARNESS_{name.upper()} must be an int or null, got {raw!r}") from error
+    for name in _ENV_FLOAT_FIELDS:
+        raw = os.environ.get(f"CODEX_HARNESS_{name.upper()}")
+        if raw is not None and raw.strip():
+            try:
+                values[name] = float(raw.strip())
+            except ValueError as error:
+                raise ValueError(f"CODEX_HARNESS_{name.upper()} must be a float, got {raw!r}") from error
+    for name in _ENV_BOOL_FIELDS:
+        raw = os.environ.get(f"CODEX_HARNESS_{name.upper()}")
+        if raw is not None and raw.strip():
+            low = raw.strip().lower()
+            if low in ("1", "true", "yes", "on"):
+                values[name] = True
+            elif low in ("0", "false", "no", "off"):
+                values[name] = False
+            else:
+                raise ValueError(f"CODEX_HARNESS_{name.upper()} must be a bool, got {raw!r}")
+    # If api_base is supplied via env without explicit auth override, switch to api_key mode.
+    if (os.environ.get("CODEX_HARNESS_API_BASE")
+            and not os.environ.get("CODEX_HARNESS_AUTH")
+            and values.get("auth") == "subscription"):
+        values["auth"] = "api_key"
+    # Allow CODEX_HARNESS_API_KEY directly when api_key_env was not customized and OPENAI_API_KEY is unset.
+    if (values.get("auth") == "api_key"
+            and not os.environ.get("CODEX_HARNESS_API_KEY_ENV")
+            and os.environ.get("CODEX_HARNESS_API_KEY")
+            and not os.environ.get(str(values.get("api_key_env") or ""))):
+        values["api_key_env"] = "CODEX_HARNESS_API_KEY"

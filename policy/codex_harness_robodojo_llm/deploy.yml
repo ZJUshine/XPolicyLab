@@ -11,6 +11,7 @@ seed: null
 action_type: null
 gpu_id: null
 eval_batch: false
+policy_conda_env: RoboDojo
 
 # The settings of the policy. This file is the only place that sets their values.
 

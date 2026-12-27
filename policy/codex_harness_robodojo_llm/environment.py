@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
+import re
 from typing import Any
 
 import numpy as np
@@ -51,12 +52,59 @@ def load_robot(case: Mapping[str, Any]) -> dict[str, Any]:
     return load_yaml(path)
 
 
+_STEP_LIM_RE = re.compile(r"^\s*self\.step_lim\s*=\s*(\d+)", re.M)
+_TASK_IMPORT_RE = re.compile(
+    r"^\s*from\s+(?:task\.(?:RoboDojo|RoboSafeJanus)\.tasks\.|\.)([A-Za-z0-9_]+)\s+import\b",
+    re.M,
+)
+
+
+def _resolve_task_step_limit(task: str) -> int | None:
+    """Resolve ``self.step_lim`` from ``task/RoboDojo/tasks/<task>.py`` (and imported group modules)."""
+    bench_root = Path(__file__).resolve().parents[3]
+    task_dirs = [
+        bench_root / "task" / "RoboDojo" / "tasks",
+        bench_root / "task" / "RoboSafeJanus" / "tasks",
+    ]
+    entry = next((d / f"{task}.py" for d in task_dirs if (d / f"{task}.py").is_file()), None)
+    if entry is None:
+        return None
+    seen: set[Path] = set()
+    queue: list[tuple[Path, int]] = [(entry, 0)]
+    while queue:
+        path, depth = queue.pop(0)
+        resolved = path.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        found = _STEP_LIM_RE.search(text)
+        if found:
+            return int(found.group(1))
+        if depth >= 3:
+            continue
+        for mod in _TASK_IMPORT_RE.findall(text):
+            for d in task_dirs:
+                cand = d / f"{mod}.py"
+                if cand.is_file():
+                    queue.append((cand, depth + 1))
+                    break
+    return 400
+
+
 def load_step_limit(case: Mapping[str, Any]) -> int:
     """How many control steps RoboDojo gives the task of ``case``, before any scale."""
     bench, task = case.get("bench_name"), case.get("task_name")
     try:
         return load_yaml(STEP_LIMITS)[bench][task]
     except KeyError:
+        if bench == "RoboDojo" and isinstance(task, str) and task:
+            resolved = _resolve_task_step_limit(task)
+            if resolved is not None:
+                return resolved
         raise KeyError(f"{STEP_LIMITS.name} has no step limit for the task {task} of {bench}") from None
 
 
@@ -65,7 +113,11 @@ class Environment:
 
     def __init__(self, task_env: Any, case: Mapping[str, Any], step_limit_scale: float) -> None:
         self._env, self._case, self._robot = task_env, case, load_robot(case)
-        self.limit = round(load_step_limit(case) * step_limit_scale)
+        env_limit = getattr(task_env, "step_lim", None)
+        if isinstance(env_limit, (int, float)) and not isinstance(env_limit, bool) and env_limit > 0:
+            self.limit = int(env_limit)
+        else:
+            self.limit = round(load_step_limit(case) * step_limit_scale)
         self.used = 0
         # RoboDojo takes joint or pose targets at any step, the debug client one of them only.
         fixed = getattr(task_env, "action_type", None)

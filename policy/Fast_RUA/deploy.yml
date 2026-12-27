@@ -44,7 +44,7 @@ jpeg_quality: 90
 cell_cpu_s: 120
 cell_idle_s: 150
 cell_total_s: 1800
-motion: v2
+motion: v1
 
 # -- perception ---------------------------------------------------------------------------------
 sam3_url: http://127.0.0.1:18300

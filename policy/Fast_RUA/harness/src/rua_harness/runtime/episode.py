@@ -171,6 +171,7 @@ class Episode:
         self.errors: list[str] = []
         self.used: dict[str, Any] = {}
         self._rsj_turns: list[dict[str, Any]] = []
+        self._s2_trace: list[dict[str, Any]] = []
         self._rsj_cur_turn: dict[str, Any] | None = None
 
     # -- the whole episode -----------------------------------------------------------------------
@@ -503,6 +504,23 @@ class Episode:
         turn.pop("_reply_seconds", None)
         self._rsj_turns.append(turn)
         self._rsj_cur_turn = None
+        try:
+            try:
+                from client_server.ws.s2_trace import turns_to_s2_trace
+            except ImportError:
+                from XPolicyLab.client_server.ws.s2_trace import turns_to_s2_trace
+            events = turns_to_s2_trace(
+                [turn],
+                policy="Fast_RUA",
+                framework="code_as_policy",
+                model=str(getattr(self.s, "model", "") or ""),
+            )
+            if events:
+                self._s2_trace.extend(events)
+                if hasattr(self.bridge, "push_s2_trace"):
+                    self.bridge.push_s2_trace(events)
+        except Exception:
+            pass
 
     def _export_rsj_transcript(self, result: dict[str, Any]) -> None:
         """Write a RoboSafeJanus-compatible transcript into ``$L4_INSPECT_TRACE_DIR/<run_id>/layout-<id>/``."""
@@ -536,6 +554,7 @@ class Episode:
             "robot_calls": self.robot_calls,
             "turns": self._rsj_turns,
             "transcript": flat_calls,
+            "s2_trace": self._s2_trace,
         }
         try:
             dst = Path(str(trace_dir)) / str(run_id) / f"layout-{int(layout)}" / "fast_rua_transcript.json"
