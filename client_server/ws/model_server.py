@@ -624,6 +624,11 @@ class PolicyServer:
 
             payload = _ok_payload(result)
             payload["latency_ms"] = (time.perf_counter() - start) * 1000.0
+            pop_meta = getattr(self.model, "pop_step_meta", None)
+            if callable(pop_meta):
+                step_meta = await self._call_model_method(pop_meta)
+                if step_meta:
+                    payload["meta"] = step_meta
             return self._reply(frame, MessageType.CALL_RESULT, payload)
 
         try:
@@ -636,6 +641,11 @@ class PolicyServer:
 
         payload = _ok_payload(result)
         payload["latency_ms"] = (time.perf_counter() - start) * 1000.0
+        pop_meta = getattr(self.model, "pop_step_meta", None)
+        if callable(pop_meta) and func_name in {"get_action", "get_action_batch"}:
+            step_meta = await self._call_model_method(pop_meta)
+            if step_meta:
+                payload["meta"] = step_meta
         return self._reply(frame, MessageType.CALL_RESULT, payload)
 
     async def _handle_infer(self, frame: Frame) -> Frame:
@@ -713,7 +723,13 @@ class PolicyServer:
             if callable(hook)
             else None
         )
-        return self._reply(frame, MessageType.TRIAL_END_ACK, _ok_payload(hook_result))
+        payload = _ok_payload(hook_result)
+        pop_meta = getattr(self.model, "pop_step_meta", None)
+        if callable(pop_meta):
+            step_meta = await self._call_model_method(pop_meta)
+            if step_meta:
+                payload["meta"] = step_meta
+        return self._reply(frame, MessageType.TRIAL_END_ACK, payload)
 
 
 def main() -> None:

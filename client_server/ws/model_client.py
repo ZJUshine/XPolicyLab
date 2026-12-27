@@ -50,6 +50,9 @@ class WsModelClient:
         self.trial_id = trial_id
         self.repeat_index = repeat_index
         self._step = 0
+        self.last_response_meta: dict[str, Any] | None = None
+        self.last_latency_ms: float | None = None
+        self.on_response_meta: Any | None = None
         # None means "keep the PolicyEvalClientConfig default", so the defaults
         # stay defined in exactly one place.
         tuning = {
@@ -169,6 +172,7 @@ class WsModelClient:
                     repeat_index=self.repeat_index,
                 )
             )
+            self._capture_response_meta(func_name, response)
             return response.payload.get("result")
 
         if not isinstance(func_name, str) or not func_name or func_name.startswith("_"):
@@ -191,7 +195,18 @@ class WsModelClient:
         )
         if func_name in {"get_action", "get_action_batch"}:
             self._step += 1
+        self._capture_response_meta(func_name, response)
         return response.payload.get("result")
+
+    def _capture_response_meta(self, func_name: str, response: Any) -> None:
+        payload = getattr(response, "payload", None)
+        if not isinstance(payload, dict):
+            return
+        self.last_latency_ms = payload.get("latency_ms")
+        meta = payload.get("meta")
+        self.last_response_meta = meta if isinstance(meta, dict) else None
+        if self.last_response_meta and callable(self.on_response_meta):
+            self.on_response_meta(func_name, self.last_response_meta, self.last_latency_ms)
 
     @staticmethod
     def _dict_payload(func_name: str, obs: Any) -> dict | None:
